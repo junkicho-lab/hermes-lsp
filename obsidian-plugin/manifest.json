@@ -1,0 +1,9 @@
+{
+  "id": "hermes-lsp",
+  "name": "Hermes LSP",
+  "version": "0.1.0",
+  "minAppVersion": "1.4.0",
+  "description": "지식 언어 서버 클라이언트 — [[ 의미 자동완성, 진단(끊긴 링크·중복), 의미 검색.",
+  "author": "junkicho-lab",
+  "isDesktopOnly": true
+}
