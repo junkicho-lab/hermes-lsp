@@ -5,7 +5,7 @@ import {
 } from "obsidian";
 
 interface HermesSettings { apiUrl: string; }
-const DEFAULT_SETTINGS: HermesSettings = { apiUrl: "http://localhost:3411" };
+const DEFAULT_SETTINGS: HermesSettings = { apiUrl: "http://localhost:3000" };
 const DIAG_VIEW = "hermes-diagnostics";
 
 interface NoteItem { slug: string; title: string; area?: string; path?: string; score?: number; }
@@ -27,6 +27,11 @@ export default class HermesPlugin extends Plugin {
     this.addRibbonIcon("brain", "Hermes 진단", () => this.activateDiagnostics());
     this.addCommand({ id: "open-diagnostics", name: "진단 패널 열기", callback: () => this.activateDiagnostics() });
     this.addCommand({ id: "semantic-search", name: "의미 검색", callback: () => new SearchModal(this.app, this).open() });
+    this.addCommand({
+      id: "insert-semantic-link",
+      name: "의미 링크 삽입 (현재 줄/입력 기반)",
+      editorCallback: (editor: Editor) => new LinkPickModal(this.app, this, editor).open(),
+    });
 
     this.registerEvent(this.app.workspace.on("file-open", () => this.refreshDiagnostics()));
     this.addSettingTab(new HermesSettingTab(this.app, this));
@@ -76,15 +81,17 @@ export default class HermesPlugin extends Plugin {
 class LinkSuggest extends EditorSuggest<NoteItem> {
   constructor(app: App, private plugin: HermesPlugin) { super(app); }
 
+  // 코어가 [[ 를 소유하므로 ;; 를 의미 링크 트리거로 사용 (;;개념 → [[slug]])
   onTrigger(cursor: EditorPosition, editor: Editor): EditorSuggestTriggerInfo | null {
     const before = editor.getLine(cursor.line).slice(0, cursor.ch);
-    const m = before.match(/\[\[([^\]]*)$/);
+    const m = before.match(/;;([^\s\]]*)$/);
     if (!m) return null;
-    return { start: { line: cursor.line, ch: cursor.ch - m[1].length }, end: cursor, query: m[1] };
+    return { start: { line: cursor.line, ch: cursor.ch - m[1].length - 2 }, end: cursor, query: m[1] };
   }
 
   async getSuggestions(ctx: EditorSuggestContext): Promise<NoteItem[]> {
     const query = (ctx.query && ctx.query.trim()) || ctx.editor.getLine(ctx.start.line);
+    console.log("[hermes] getSuggestions query=", query);
     const data = await this.plugin.api("/completion", { text: query, limit: 8 });
     return (data && data.items) || [];
   }
@@ -99,9 +106,9 @@ class LinkSuggest extends EditorSuggest<NoteItem> {
   selectSuggestion(item: NoteItem): void {
     const ctx = this.context;
     if (!ctx) return;
-    ctx.editor.replaceRange(`${item.slug}]]`, ctx.start, ctx.end);
-    const end = ctx.start.ch + item.slug.length + 2;
-    ctx.editor.setCursor({ line: ctx.start.line, ch: end });
+    const text = `[[${item.slug}]]`;
+    ctx.editor.replaceRange(text, ctx.start, ctx.end);
+    ctx.editor.setCursor({ line: ctx.start.line, ch: ctx.start.ch + text.length });
   }
 }
 
@@ -154,6 +161,31 @@ class SearchModal extends SuggestModal<NoteItem> {
   onChooseSuggestion(item: NoteItem) {
     const file = this.app.vault.getMarkdownFiles().find((f) => f.basename === item.slug);
     if (file) this.app.workspace.getLeaf(false).openFile(file);
+  }
+}
+
+// ── 의미 링크 삽입 ([[ 충돌 우회) ─────────────────────────────
+class LinkPickModal extends SuggestModal<NoteItem> {
+  constructor(app: App, private plugin: HermesPlugin, private editor: Editor) {
+    super(app);
+    this.setPlaceholder("개념 입력 → 의미적으로 관련된 노트 제안 (선택 시 [[링크]] 삽입)");
+  }
+
+  async getSuggestions(query: string): Promise<NoteItem[]> {
+    const text = query.trim() || this.editor.getLine(this.editor.getCursor().line);
+    if (!text || text.length < 2) return [];
+    const data = await this.plugin.api("/completion", { text, limit: 8 });
+    return (data && data.items) || [];
+  }
+
+  renderSuggestion(item: NoteItem, el: HTMLElement) {
+    el.createEl("div", { text: item.title });
+    const meta = [item.area, item.score != null ? `유사도 ${item.score}` : null].filter(Boolean).join("  ·  ");
+    if (meta) el.createEl("small", { text: meta });
+  }
+
+  onChooseSuggestion(item: NoteItem) {
+    this.editor.replaceSelection(`[[${item.slug}]]`);
   }
 }
 
